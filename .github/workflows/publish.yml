@@ -89,54 +89,57 @@ jobs:
           path: release-assets/*
 
   macos:
-    name: Build macOS (${{ matrix.target }})
-    runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: x86_64-apple-darwin
-          - target: aarch64-apple-darwin
-
+    name: Build macOS (arm64 + x86_64)
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build wheel
+      - name: Build wheel (aarch64-apple-darwin)
         uses: PyO3/maturin-action@v1
         with:
-          target: ${{ matrix.target }}
-          args: --release --out dist
+          target: aarch64-apple-darwin
+          args: --release --out dist-arm64
 
-      - name: Package standalone binary from wheel
+      - name: Build wheel (x86_64-apple-darwin)
+        uses: PyO3/maturin-action@v1
+        with:
+          target: x86_64-apple-darwin
+          args: --release --out dist-x64
+
+      - name: Package standalone binaries from wheels
         run: |
-          mkdir -p release-assets
+          mkdir -p dist release-assets
+          cp dist-arm64/*.whl dist-x64/*.whl dist/
           python3 - <<'PY'
           import glob, os, shutil, tarfile, zipfile
           tag = os.environ["GITHUB_REF_NAME"]
-          target = "${{ matrix.target }}"
-          whl = glob.glob("dist/*.whl")[0]
-          extract_dir = "tmp-bin"
-          os.makedirs(extract_dir, exist_ok=True)
-          with zipfile.ZipFile(whl) as zf:
-              matches = [n for n in zf.namelist() if n.endswith(".data/scripts/h5nav")]
-              assert matches, f"h5nav binary not found in {whl}: {zf.namelist()}"
-              out_bin = os.path.join(extract_dir, "h5nav")
-              with zf.open(matches[0]) as src, open(out_bin, "wb") as dst:
-                  shutil.copyfileobj(src, dst)
-              os.chmod(out_bin, 0o755)
-          archive = f"release-assets/h5nav-{tag}-{target}.tar.gz"
-          with tarfile.open(archive, "w:gz") as tf:
-              tf.add(out_bin, arcname="h5nav")
+          for target, folder in [
+              ("aarch64-apple-darwin", "dist-arm64"),
+              ("x86_64-apple-darwin", "dist-x64"),
+          ]:
+              whl = glob.glob(f"{folder}/*.whl")[0]
+              extract_dir = f"tmp-bin-{target}"
+              os.makedirs(extract_dir, exist_ok=True)
+              with zipfile.ZipFile(whl) as zf:
+                  matches = [n for n in zf.namelist() if n.endswith(".data/scripts/h5nav")]
+                  assert matches, f"h5nav binary not found in {whl}: {zf.namelist()}"
+                  out_bin = os.path.join(extract_dir, "h5nav")
+                  with zf.open(matches[0]) as src, open(out_bin, "wb") as dst:
+                      shutil.copyfileobj(src, dst)
+                  os.chmod(out_bin, 0o755)
+              archive = f"release-assets/h5nav-{tag}-{target}.tar.gz"
+              with tarfile.open(archive, "w:gz") as tf:
+                  tf.add(out_bin, arcname="h5nav")
           PY
 
       - uses: actions/upload-artifact@v4
         with:
-          name: wheels-${{ matrix.target }}
+          name: wheels-macos
           path: dist/*.whl
 
       - uses: actions/upload-artifact@v4
         with:
-          name: release-${{ matrix.target }}
+          name: release-macos
           path: release-assets/*
 
   windows:

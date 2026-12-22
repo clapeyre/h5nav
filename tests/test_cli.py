@@ -124,6 +124,13 @@ field1 :
 """
 
 
+def test_cat_star_string(capsys, interp):
+    interp.do_cd("Group1")
+    interp.do_cat("*")
+    out, err = capsys.readouterr()
+    assert out == "field1 :\n     information\n"
+
+
 # `stats` command
 def test_stats(capsys, interp):
     interp.do_cd("Group1")

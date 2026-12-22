@@ -318,13 +318,18 @@ class H5NavCmd(ExitCmd, ShellCmd, SmartCmd, cmd.Cmd, object):
         if len(s.split()) != 1:
             print("*** invalid number of arguments")
             return
+        def format_val(val):
+            if isinstance(val, (bytes, np.bytes_)):
+                return val.decode('utf-8', errors='replace')
+            return val
+
         if s == '*':
             for dts in self.datasets:
                 print(dts + ' :')
-                print('    ', self.get_elem(dts)[()])
+                print('    ', format_val(self.get_elem(dts)[()]))
         else:
             try:
-                print(self.get_elem(s)[()])
+                print(format_val(self.get_elem(s)[()]))
             except UnknownLabelError:
                 return
 

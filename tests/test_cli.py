@@ -2,7 +2,7 @@ import os
 import pytest
 import numpy as np
 
-from .context import cli, setup_module, teardown_module, interp
+from .context import cli, interp
 
 
 # `get_whitespace_name` command

@@ -1,200 +1,109 @@
+import json
 import os
-import pytest
+from pathlib import Path
+
+import h5py
 import numpy as np
 
-from .context import cli, interp
+from .context import run_h5nav, sample_h5
 
 
-# `get_whitespace_name` command
-def test_get_whitespace_name(interp):
-    name = interp.get_whitespace_name("Group1")
-    assert name == "Group1"
-    name = interp.get_whitespace_name(" Group2")
-    assert name == " Group2"
+def test_info_human_and_json(sample_h5: Path):
+    res = run_h5nav("info", str(sample_h5))
+    assert "3 groups, 6 datasets" in res.stdout
+    assert "h5py fixture" in res.stdout
+    assert "gzip" in res.stdout
+
+    res_json = run_h5nav("info", str(sample_h5), "--json")
+    info = json.loads(res_json.stdout)
+    assert info["num_groups"] == 3
+    assert info["num_datasets"] == 6
+    assert info["num_soft_links"] == 2
+    assert info["filters"].get("gzip") == 1
+    assert any(a["name"] == "title" for a in info["root_attrs"])
 
 
-def test_get_whitespace_fail(interp):
-    with pytest.raises(cli.UnknownLabelError):
-        interp.get_whitespace_name('zzz')
+def test_tree_and_ls(sample_h5: Path):
+    res = run_h5nav("tree", str(sample_h5), "--ascii")
+    assert "Group1/" in res.stdout
+    assert " Group2/" in res.stdout
+    assert "Subgroup1/" in res.stdout
+    assert "soft_link -> /Group1/Subgroup1/field1" in res.stdout
+
+    ls_out = run_h5nav("ls", str(sample_h5)).stdout.rstrip("\n")
+    assert ls_out == " Group2/ Group1/ dangling_link soft_link"
+
+    ls_long = run_h5nav("ls", str(sample_h5), "/Group1/Subgroup1", "-l").stdout
+    assert "matrix_gzip" in ls_long
+    assert "(4, 6)" in ls_long
 
 
-# `help` functions
-def test_helps_work(capsys, interp):
-    for cmd in ["help_" + cmd[3:] for cmd in dir(interp)
-                if cmd[:3] == "do_"]:
-        if cmd == "help_help":
-            continue
-        assert hasattr(interp, cmd)
+def test_attrs(sample_h5: Path):
+    res = run_h5nav("attrs", str(sample_h5), "/Group1/Subgroup1/field1", "--json")
+    attrs = json.loads(res.stdout)
+    assert len(attrs) == 1
+    assert attrs[0]["name"] == "units"
+    assert "m/s" in attrs[0]["value"]
 
 
-# `ls` command
-def test_ls_simple(capsys, interp):
-    interp.do_ls('')
-    out, err = capsys.readouterr()
-    assert out == " Group2/ Group1/\n"
+def test_stats_matches_numpy(sample_h5: Path):
+    res = run_h5nav("stats", str(sample_h5), "/Group1/Subgroup1/field1", "--json")
+    payload = json.loads(res.stdout)
+    stats = payload["stats"]
+    arr = np.arange(100, dtype=np.int64)
+    assert stats["min"] == float(arr.min())
+    assert stats["max"] == float(arr.max())
+    assert np.isclose(stats["mean"], float(arr.mean()))
+    assert np.isclose(stats["std"], float(arr.std()))
+    assert np.isclose(stats["std2"], float(arr.std() * 2.0))
 
 
-def test_ls_star(capsys, interp):
-    interp.do_ls('*')
-    out, err = capsys.readouterr()
-    assert out == """\
- Group2/
-    field1
-Group1/
-    Subgroup1/ field1
-./
-    \n"""
+def test_stats_leading_whitespace_fallback(sample_h5: Path):
+    res = run_h5nav("stats", str(sample_h5), "/Group1/Subgroup1/field2", "--json")
+    stats = json.loads(res.stdout)["stats"]
+    assert stats["max"] == 198.0
 
 
-def test_ls_unknown_label(capsys, interp):
-    interp.do_ls('zzz')
-    out, err = capsys.readouterr()
-    assert out == "*** unknown label\n"
-    # with pytest.raises(cli.UnknownLabelError):
-    #     interp.do_ls('zzz')
+def test_pdf_matches_numpy_histogram(sample_h5: Path):
+    res = run_h5nav("pdf", str(sample_h5), "/Group1/Subgroup1/field1", "--bins", "10", "--json")
+    hist = json.loads(res.stdout)
+    expected_counts, expected_edges = np.histogram(np.arange(100), bins=10)
+    assert hist["counts"] == expected_counts.tolist()
+    assert np.allclose(hist["edges"], expected_edges)
 
 
-# `cd` command
-def test_cd_group(interp):
-    assert interp.position == '/'
-    interp.do_cd(' Group2')
-    assert interp.position == '/ Group2/'
+def test_cat_string_and_head(sample_h5: Path):
+    assert run_h5nav("cat", str(sample_h5), "/Group1/field1").stdout.strip() == "information"
+    head_out = run_h5nav("cat", str(sample_h5), "/Group1/Subgroup1/field1", "--head", "5").stdout
+    assert "[0 1 2 3 4]" in head_out
 
 
-def test_cd_dataset(capsys, interp):
-    interp.do_cd('Group1')
-    interp.do_cd('field1')
-    out, err = capsys.readouterr()
-    assert out == "*** can only cd into groups\n"
+def test_dump_npy_and_txt_roundtrip(sample_h5: Path, tmp_path: Path):
+    npy_1d = tmp_path / "f1.npy"
+    run_h5nav("dump", str(sample_h5), "/Group1/Subgroup1/field1", "-o", str(npy_1d), "--format", "npy")
+    assert np.array_equal(np.load(npy_1d), np.arange(100, dtype=np.int64))
+
+    npy_3d = tmp_path / "arr3d.npy"
+    run_h5nav("dump", str(sample_h5), "/Group1/Subgroup1/arr3d", "-o", str(npy_3d), "--format", "npy")
+    assert np.allclose(np.load(npy_3d), np.arange(60, dtype=np.float64).reshape(3, 4, 5))
+
+    txt_2d = tmp_path / "mat.txt"
+    run_h5nav("dump", str(sample_h5), "/Group1/Subgroup1/matrix_gzip", "-o", str(txt_2d), "--format", "txt")
+    assert np.allclose(np.loadtxt(txt_2d), np.arange(24, dtype=np.float32).reshape(4, 6))
 
 
-def test_cd_dotdot(interp):
-    interp.do_cd(' Group2')
-    interp.do_cd('..')
-    assert interp.position == '/'
+def test_readonly_file_works_with_info_and_stats(sample_h5: Path):
+    os.chmod(sample_h5, 0o444)
+    try:
+        res = run_h5nav("info", str(sample_h5))
+        assert "3 groups, 6 datasets" in res.stdout
+        res2 = run_h5nav("stats", str(sample_h5), "/ Group2/field1")
+        assert "0.0000e" in res2.stdout
+    finally:
+        os.chmod(sample_h5, 0o644)
 
 
-def test_cd_root(interp):
-    interp.do_cd('Group1')
-    interp.do_cd('Subgroup1')
-    interp.do_cd('')
-    assert interp.position == '/'
-
-
-def test_cd_2args(capsys, interp):
-    interp.do_cd('Group1 Group2')
-    out, err = capsys.readouterr()
-    assert out == "*** invalid number of arguments\n"
-
-
-def test_cd_unknown_label(capsys, interp):
-    interp.do_cd('zzz')
-    out, err = capsys.readouterr()
-    assert out == "*** unknown label\n"
-    # with pytest.raises(cli.UnknownLabelError):
-    #     interp.do_cd('zzz')
-
-
-# `cat` command
-def test_cat(capsys, interp):
-    interp.do_cd("Group1")
-    interp.do_cat("field1")
-    out, err = capsys.readouterr()
-    assert out == "information\n"
-
-def test_cat_star(capsys, interp):
-    interp.do_cd("Group1")
-    interp.do_cd("Subgroup1")
-    interp.do_cat("*")
-    out, err = capsys.readouterr()
-    assert out == """\
- field2 :
-     [  0   2   4   6   8  10  12  14  16  18  20  22  24  26  28  30  32  34
-  36  38  40  42  44  46  48  50  52  54  56  58  60  62  64  66  68  70
-  72  74  76  78  80  82  84  86  88  90  92  94  96  98 100 102 104 106
- 108 110 112 114 116 118 120 122 124 126 128 130 132 134 136 138 140 142
- 144 146 148 150 152 154 156 158 160 162 164 166 168 170 172 174 176 178
- 180 182 184 186 188 190 192 194 196 198]
-field1 :
-     [ 0  1  2  3  4  5  6  7  8  9 10 11 12 13 14 15 16 17 18 19 20 21 22 23
- 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47
- 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71
- 72 73 74 75 76 77 78 79 80 81 82 83 84 85 86 87 88 89 90 91 92 93 94 95
- 96 97 98 99]
-"""
-
-
-def test_cat_star_string(capsys, interp):
-    interp.do_cd("Group1")
-    interp.do_cat("*")
-    out, err = capsys.readouterr()
-    assert out == "field1 :\n     information\n"
-
-
-# `stats` command
-def test_stats(capsys, interp):
-    interp.do_cd("Group1")
-    interp.do_cd("Subgroup1")
-    interp.do_stats("field1")
-    out, err = capsys.readouterr()
-    assert out == """\
-Type           mean +/- std*2       [        min, max        ] (Shape)
---------------------------------------------------------------------------
-int64  4.9500e+01 +/-  5.7732e+01 [ 0.0000e+00,  9.9000e+01] (100,)
-"""
-
-
-# `pdf` command
-def test_pdf(capsys, interp):
-    interp.do_cd("Group1")
-    interp.do_cd("Subgroup1")
-    interp.do_pdf("field1")
-    out, err = capsys.readouterr()
-    assert out == """\
-Min         Max         | Pdf (10 buckets)
-----------------------------------------------
- 0.0000e+00  9.9000e+01 | [10, 10, 10, 10, 10, 10, 10, 10, 10, 10]
-"""
-
-
-# `dump` command
-def test_dump(interp):
-    fname = "field1.npy"
-    interp.do_cd(" Group2")
-    interp.do_dump("field1")
-    data = np.load(fname)
-    assert np.allclose(data, np.zeros(10))
-    os.remove(fname)
-
-
-# `txt_dump` command
-def test_txt_dump(interp):
-    fname = "field1.txt"
-    interp.do_cd(" Group2")
-    interp.do_txt_dump("field1")
-    data = np.loadtxt(fname)
-    assert np.allclose(data, np.zeros(10))
-    os.remove(fname)
-
-# `rm` command
-def test_rm_dataset(capsys, interp):
-    interp.do_cd("Group1")
-    interp.do_cd("Subgroup1")
-    interp.do_rm("field1")
-    interp.do_ls('')
-    out, err = capsys.readouterr()
-    assert out.split("\n")[1] == " field2"
-
-# `rm` command
-def test_rm_group(capsys, interp):
-    interp.do_rm("Group2")
-    interp.do_ls('')
-    out, err = capsys.readouterr()
-    assert out.split("\n")[1] == "Group1/"
-
-# `exit` command
-def test_exit(capsys, interp):
-    with pytest.raises(SystemExit):
-        interp.do_exit('')
-    out, err = capsys.readouterr()
-    assert out == "Bye!\n"
+def test_rm_deletes_object(sample_h5: Path):
+    run_h5nav("rm", str(sample_h5), "/Group1/field1", "-y")
+    with h5py.File(sample_h5, "r") as f:
+        assert "field1" not in f["Group1"]

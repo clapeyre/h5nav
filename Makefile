@@ -1,25 +1,23 @@
-# Modern Makefile for h5nav using uv
-
-install:
-	uv pip install .
-
-develop:
-	uv pip install -e ".[dev]"
-
-uninstall:
-	uv pip uninstall h5nav
-	rm -rf h5nav.egg-info/
-
-test:
-	uv run pytest --cov=h5nav tests
+# Makefile for h5nav (Rust + maturin)
 
 build:
-	rm -rf dist
-	uv build
+	cargo build --release
+
+wheel:
+	maturin build --release --out dist
+
+develop:
+	maturin develop
+
+test:
+	cargo test
+	uv run --with pytest --with numpy --with h5py pytest tests
+
+lint:
+	cargo fmt --check
+	cargo clippy --all-targets -- -D warnings
 
 clean:
-	rm -rf dist build *.egg-info .pytest_cache
-	find . -name "*.pyc" -delete
-	find . -name "__pycache__" -delete
+	rm -rf target dist build *.egg-info .pytest_cache
 
-.PHONY: install develop uninstall test build clean
+.PHONY: build wheel develop test lint clean

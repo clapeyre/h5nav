@@ -9,3 +9,8 @@ build
 dist
 docs/_*
 README.rst
+/target
+.venv
+__pycache__
+.pytest_cache
+*.npy

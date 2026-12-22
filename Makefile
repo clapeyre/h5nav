@@ -22,7 +22,4 @@ clean:
 	find . -name "*.pyc" -delete
 	find . -name "__pycache__" -delete
 
-dummy:
-	uv run python -c "import tests.test_cli as tc; tc.setup_module()"
-
-.PHONY: install develop uninstall test build clean dummy
+.PHONY: install develop uninstall test build clean
